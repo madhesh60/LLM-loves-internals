@@ -114,32 +114,81 @@ Before the vector enters the Self-Attention module, it is normalized to keep the
 ### 4.2 Causal Self-Attention
 The normalized vector `[0.21, -1.32, 1.11]` enters the attention block to gather context from surrounding words.
 
-1. **Create Query, Key, and Value**: We project the vector using three separate learned linear matrices:
+Everything that happens inside this block follows **one master formula**:
+
+$$\text{Attention}(Q, K, V) = \text{softmax}\!\left(\frac{Q \cdot K^T}{\sqrt{d_k}}\right) \cdot V$$
+
+Let's walk through each piece of this formula step by step.
+
+---
+
+**Step 1 — Create $Q$, $K$, $V$** *(the three inputs to the formula)*
+
+We project the normalized vector using three separate learned weight matrices ($W_Q$, $W_K$, $W_V$). Every word gets its own Q, K, and V:
    * **Query ($Q$)**: *"What context am I looking for?"* $\rightarrow$ `[0.5, 0.1, 0.8]`
    * **Key ($K$)**: *"What attributes do I have?"* $\rightarrow$ `[0.2, -0.6, 0.4]`
    * **Value ($V$)**: *"What information do I contain?"* $\rightarrow$ `[1.0, 1.0, 0.0]`
 
-2. **Compute Similarity Match**: The Query of `"bank"` is multiplied with the Keys of all preceding words.
-   In a causal decoder model (like GPT), a word **cannot** look forward into the future. 
-   Therefore, `"bank"` (Position 1) can only attend to `"The"` (Position 0) and itself `"bank"` (Position 1). It is blocked from looking at `"of"` or `"England"`.
+---
 
-   Let's assume the dot product calculation yields these raw matching scores:
+**Step 2 — Compute $Q \cdot K^T$** *(the dot-product similarity scores)*
+
+This is the $Q \cdot K^T$ part of the formula. The Query of `"bank"` is dot-multiplied with the Key of **every** word to produce raw similarity scores:
+
+$$Q_{\text{bank}} \cdot K_{\text{The}}^T = 0.3 \qquad Q_{\text{bank}} \cdot K_{\text{bank}}^T = 1.2$$
+
+In a causal decoder model (like GPT), a word **cannot** look forward into the future.
+Therefore, `"bank"` (Position 1) can only attend to `"The"` (Position 0) and itself `"bank"` (Position 1). It is blocked from looking at `"of"` or `"England"`.
+
    * Match score with `"The"` = $0.3$
    * Match score with `"bank"` = $1.2$
    * Match score with `"of"` = $-\infty$ (Causal masked out)
    * Match score with `"England"` = $-\infty$ (Causal masked out)
 
-3. **Softmax**: Convert these scores into percentages that sum to 100%.
+$$Q \cdot K^T = [0.3, \; 1.2, \; -\infty, \; -\infty]$$
+
+---
+
+**Step 3 — Divide by $\sqrt{d_k}$** *(the scaling factor)*
+
+This is the $/ \sqrt{d_k}$ part of the formula, where $d_k$ is the dimension of the Key vectors (here $d_k = 3$).
+
+$$\frac{Q \cdot K^T}{\sqrt{d_k}} = \frac{[0.3, \; 1.2, \; -\infty, \; -\infty]}{\sqrt{3}} = [0.17, \; 0.69, \; -\infty, \; -\infty]$$
+
+> [!NOTE]
+> **Why divide by $\sqrt{d_k}$?** Without this scaling, the dot products grow larger as the dimension increases. Large values push softmax into extreme 0-or-1 outputs, which kills gradients and makes learning unstable. Dividing by $\sqrt{d_k}$ keeps the scores in a moderate range so softmax can produce useful, spread-out probabilities.
+
+---
+
+**Step 4 — Apply $\text{softmax}$** *(convert scores to attention weights)*
+
+This is the $\text{softmax}(\dots)$ part of the formula. It converts the scaled scores into probabilities that sum to 1:
+
+$$\text{softmax}\!\left([0.17, \; 0.69, \; -\infty, \; -\infty]\right) = [0.20, \; 0.80, \; 0.00, \; 0.00]$$
+
    * Attention Weight to `"The"` = **20%**
    * Attention Weight to `"bank"` = **80%**
-   * Attention Weight to `"of"` and `"England"` = **0%**
+   * Attention Weight to `"of"` and `"England"` = **0%** (because $e^{-\infty} = 0$)
 
-4. **Aggregate Values**: Multiply these percentages by the Value vectors of the words:
-   $$\text{Attention Output } f(x) = (0.2 \times V_{\text{The}}) + (0.8 \times V_{\text{bank}})$$
-   Let's say this resulting update vector is:
-   $$f(x) = [0.1, 1.8, -0.3]$$
-   
-   This update vector $f(x)$ contains new contextual details: **"Because 'The' is in front of me, I am likely a noun."**
+---
+
+**Step 5 — Multiply by $V$** *(the weighted aggregation of values)*
+
+This is the final $\cdot \; V$ part of the formula. We multiply each attention weight by the corresponding Value vector and sum them up:
+
+$$\text{Attention Output } f(x) = (0.2 \times V_{\text{The}}) + (0.8 \times V_{\text{bank}})$$
+
+Let's say this resulting update vector is:
+
+$$f(x) = [0.1, 1.8, -0.3]$$
+
+---
+
+**Putting it all together in one shot:**
+
+$$\underbrace{[0.1, \; 1.8, \; -0.3]}_{\text{Attention Output}} = \underbrace{\text{softmax}\!\left(\frac{\overbrace{Q_{\text{bank}} \cdot K^T}^{[0.3, \; 1.2, \; -\infty, \; -\infty]}}{\sqrt{d_k}}\right)}_{[0.20, \; 0.80, \; 0, \; 0]} \;\cdot\; V$$
+
+This update vector $f(x)$ contains new contextual details: **"Because 'The' is in front of me, I am likely a noun."**
 
 ---
 
